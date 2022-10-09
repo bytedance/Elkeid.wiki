@@ -1,4 +1,3 @@
-# Elkeid PHP RASP
 ## 原理
 `PHP` 解释器提供了挂钩函数与 `opcode` 的接口，我们需要基于 `PHP` 提供的头文件，使用 C 系语言构建一个 `RASP` 拓展。`PHP` 在加载拓展后，会依次调用模块导出的初始化函数，我们在函数中便可以完成函数与 `opcode` 的挂钩替换，获取 `HTTP` 请求参数、函数调用详情以及调用栈，传输到远端进行分析。
 对于函数而言，直接搜索函数哈希表然后替换 `internal_function.handler` 指向自定义的 `wrapper`，便可以在函数被调用时获得控制权，而 `opcode` 则只需要简单的调用 `zend_set_user_opcode_handler` 指向自定义处理函数。
