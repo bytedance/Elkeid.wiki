@@ -1,19 +1,19 @@
-## 原理
+# 原理
 `PHP` 解释器提供了挂钩函数与 `opcode` 的接口，我们需要基于 `PHP` 提供的头文件，使用 C 系语言构建一个 `RASP` 拓展。`PHP` 在加载拓展后，会依次调用模块导出的初始化函数，我们在函数中便可以完成函数与 `opcode` 的挂钩替换，获取 `HTTP` 请求参数、函数调用详情以及调用栈，传输到远端进行分析。
 对于函数而言，直接搜索函数哈希表然后替换 `internal_function.handler` 指向自定义的 `wrapper`，便可以在函数被调用时获得控制权，而 `opcode` 则只需要简单的调用 `zend_set_user_opcode_handler` 指向自定义处理函数。
 需要注意的是，`PHP` 的拓展本质是一个动态库，使用导出函数供解释器调用以完成加载。而且针对不同的 `PHP` 版本，都需要使用对应的头文件分别进行编译，否则无法保证正确加载，`Elkeid RASP` 每次发布都会附带常见的预编译版本。
-## 多进程架构
+# 多进程架构
 `PHP` 通常不会以 `CLI` 模式单独运行，大多数会依赖于 `PHP-FPM` 或 `Apache`。在默认情况下 `PHP` 以单线程运行，明显这样是无法满足高并发处理需求的，所以 `PHP-FPM` 这些框架在主进程加载完模块后，会进行多次 `fork` 使用多进程模型分担流量压力。
 在主进程加载 `RASP` 拓展初始化时，我们挂钩了函数与 `opcode`，之后主进程 `fork` 出多个进程，这些进程完全一致且函数与 `opcode` 都处于被挂钩了的状态，现在的问题是我们在 `wrapper` 函数中应该将调用数据发往哪里？
 为了减少性能影响，`Elkeid RASP` 系列产品都不会使用脚本引擎在本地进行检测，而是将函数调用数据序列化为 `json` 通过 `unix socket` 传输到服务器进行分析。那么为了进行异步的数据收发，通常需要一个单独的 `eventloop` 线程，但是多线程在进行 `fork` 时存在安全隐患可能导致死锁，而且单次 `fork` 只会复制当前调用线程。
 为了在多个进程之间共享调用数据和配置，`Elkeid RASP` 模块在主进程初始化阶段会分配一段共享内存，其中包含一个用来传递调用信息的无锁环形缓冲区，以及一片储存配置的共享区域。分配完成后，调用 `fork` 复制一个 `RASP` 独占的新进程通过 `unix socket` 进行消息通信，从缓冲区消费数据发送到远端，以及从远端收取配置消息写入共享空间。
-## 拓展生命周期
+# 拓展生命周期
 `PHP` 每个拓展加载后都会经历四个阶段：
 - MINIT，这是模块的启动步骤，对于 `RASP` 而言通常在此处完成挂钩操作。
 - RINIT，每个请求的到来都会触发，可以获取此次请求的详细信息进行分析。
 - RSHUTDOWN，每个请求处理结束后触发，通常可以忽略该步骤。
 - MSHUTDOWN，模块的卸载步骤，在此处进行资源释放和清理操作。
-### MINIT
+## MINIT
 `RASP` 在此处进行模块初始化和挂钩操作：
 ```cpp=
 PHP_MINIT_FUNCTION (php_probe) {
@@ -108,7 +108,7 @@ ZEND_BEGIN_MODULE_GLOBALS(php_probe)
 ZEND_END_MODULE_GLOBALS(php_probe)
 ```
 `gAPIConfig` 与 `gAPITrace` 便是共享内存中的缓冲区与配置区域，然后 `fork` 一个进程进行消息通信，最后依次查找函数、挂钩函数以及挂钩 `opcode`。
-### RINIT
+## RINIT
 在这个阶段我们可以获取一个请求的详细信息，例如 `url`、`header` 或者 `body`，储存在全局变量的 `request` 中：
 ```cpp=
 PHP_RINIT_FUNCTION (php_probe) {
@@ -250,7 +250,7 @@ PHP_RINIT_FUNCTION (php_probe) {
     return SUCCESS;
 }
 ```
-### RSHUTDOWN
+## RSHUTDOWN
 这个阶段时请求已经处理完成，我们需要将 `request` 清空：
 ```cpp=
 PHP_RSHUTDOWN_FUNCTION (php_probe) {
@@ -258,7 +258,7 @@ PHP_RSHUTDOWN_FUNCTION (php_probe) {
     return SUCCESS;
 }
 ```
-### MSHUTDOWN
+## MSHUTDOWN
 在模块卸载的阶段，我们还原挂钩的函数以及 `opcode`，释放已分配的资源：
 ```cpp=
 PHP_MSHUTDOWN_FUNCTION (php_probe) {
@@ -330,7 +330,7 @@ PHP_MSHUTDOWN_FUNCTION (php_probe) {
     return SUCCESS;
 }
 ```
-## 变量
+# 变量
 `PHP` 中所有的变量都储存在一个 `zval` 结构体中，实际上就是一个巨大的 `union`，根据类型获取相对应的值。为了更好的传递函数调用信息，我们需要将每个参数转为可读字符串类型，所以我们手写一个转换函数：
 ```cpp=
 std::string toString(
@@ -470,7 +470,7 @@ std::string toString(
 }
 ```
 值得注意的是，语言中常见的数组和字典在 `PHP` 中都是 `array` 类型，它实际上就是 `kv` 类型的哈希表，针对广义上的数组储存会将 `key` 设为连续的 `index` 数字，所以在转为字符串时可以将这些 `key` 忽略。
-## 调用参数
+# 调用参数
 函数挂钩后被调用时，我们临时获取到执行权，这是我们需要提取出调用参数以及调用栈，传递给远端分析，我们先来看函数原型：
 ```cpp=
 void entry(zend_execute_data *execute_data, zval *return_value);
@@ -630,7 +630,7 @@ public:
 APIEntry<1, 1, false, false, 1, 1>::metadata()
 ```
 `Required` 表明必需的参数个数，`Optional` 表示可选的参数个数，当然对于 `readfile` 而言，可选参数实际为 2 个，但是最后一个我们用不上所以忽略。
-## Opcode 参数
+# Opcode 参数
 在 `opcode` 处理函数中获取参数有所不同，并且 `opcode` 限制了参数个数上限为 2。在 `PHP7` 之后，我们可以简单的使用 `zend_get_zval_ptr` 获取参数的原始 `zval`：
 ```cpp=
 int entry(
@@ -786,7 +786,7 @@ public:
 };
 ```
 其中比较特殊的是 `Extended`，这是因为 `PHP` 中存在一个特殊的 `opcode`，也就是 `ZEND_INCLUDE_OR_EVAL`，它可以看做多个子 `opcode` 的集合。为了区分具体的操作是 `eval` 或是 `include`，我们需要额外的获取一个标志位，供服务端进行区分判断。
-## 阻断
+# 阻断
 `Elkeid RASP` 系列产品都支持阻断功能，下发的规则为正则格式，当某次函数调用的入参匹配到规则时，便会抛出异常：
 ```cpp=
 ......
@@ -811,7 +811,7 @@ public:
 ......
 ```
 在获取到入参后，查询共享内存中的规则，如果匹配则调用 `zend_throw_exception` 抛出异常。
-## 性能
+# 性能
 资源占用：
 - 单个 `PHP` 进程的内存占用增长约 7M。
 - 单个 `PHP` 进程的 `CPU` 增长小于 %2。
